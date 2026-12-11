@@ -1,0 +1,98 @@
+name: Build Wazir Native Android Apps (APK & AAB)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-native-android:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Prepare Release Keystore (Consistent Signing)
+        env:
+          KEYSTORE_B64: ${{ secrets.WAZIR_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.WAZIR_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.WAZIR_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.WAZIR_KEY_PASS }}
+        run: |
+          PASS="${KEYSTORE_PASS:-wazir2026}"
+          ALIAS="${KEY_ALIAS:-wazir_release}"
+          KPASS="${KEY_PASS:-wazir2026}"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+          else
+            keytool -genkeypair -v \
+              -keystore release.keystore \
+              -alias "$ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$PASS" -keypass "$KPASS" \
+              -dname "CN=Wazir Engineers, O=Wazir Engineers, C=YE"
+          fi
+          mkdir -p dist-signing
+          cp release.keystore dist-signing/release.keystore
+          base64 -w 0 release.keystore > dist-signing/WAZIR_KEYSTORE_BASE64.txt
+          keytool -list -v -keystore release.keystore -alias "$ALIAS" -storepass "$PASS" | grep "SHA1:" > dist-signing/sha1-fingerprint.txt
+          keytool -list -v -keystore release.keystore -alias "$ALIAS" -storepass "$PASS" | grep "SHA256:" > dist-signing/sha256-fingerprint.txt
+          echo "WAZIR_KEYSTORE_PATH=$(pwd)/release.keystore" >> $GITHUB_ENV
+          echo "WAZIR_KEYSTORE_PASS=$PASS" >> $GITHUB_ENV
+          echo "WAZIR_KEY_ALIAS=$ALIAS" >> $GITHUB_ENV
+          echo "WAZIR_KEY_PASS=$KPASS" >> $GITHUB_ENV
+
+      - name: Build Signed Native Android APKs & Play Store AABs
+        run: |
+          mkdir -p dist-apks dist-aab
+          gradle assembleOwnerRelease bundleOwnerRelease
+          cp app/build/outputs/apk/owner/release/*.apk dist-apks/wazir-owner-native.apk
+          cp app/build/outputs/bundle/ownerRelease/*.aab dist-aab/wazir-owner-playstore.aab
+          gradle assembleStaffRelease bundleStaffRelease
+          cp app/build/outputs/apk/staff/release/*.apk dist-apks/wazir-staff-native.apk
+          cp app/build/outputs/bundle/staffRelease/*.aab dist-aab/wazir-staff-playstore.aab
+
+      - name: Upload Native Android APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: wazir-native-apks
+          path: dist-apks/*.apk
+
+      - name: Upload Play Store AAB Bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: wazir-playstore-aab
+          path: dist-aab/*.aab
+
+      - name: Upload Signing Keystore & SHA Fingerprints
+        uses: actions/upload-artifact@v4
+        with:
+          name: wazir-signing-info
+          path: dist-signing/*
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Wazir Engineers Native Android v1.0.${{ github.run_number }}
+          make_latest: true
+          files: |
+            dist-apks/*.apk
+            dist-aab/*.aab

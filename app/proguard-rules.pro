@@ -1,0 +1,4 @@
+-keep class com.wazir.engineers.nativeapp.model.** { *; }
+-keep class com.google.firebase.** { *; }
+-keep class com.google.android.gms.** { *; }
+-dontwarn javax.annotation.**
